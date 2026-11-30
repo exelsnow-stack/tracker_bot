@@ -101,7 +101,7 @@ def clear_history(message):
         cid = str(message.chat.id)
         data["chats"][cid] = []
         save_data(data)
-bot.send_message(user_id, f"🧹 История чата «{message.chat.title}» очищена.")
+        bot.send_message(user_id, f"🧹 История чата «{message.chat.title}» очищена.")
     else:
         data["chats"] = {}
         save_data(data)

@@ -11,12 +11,11 @@ chat_history = {}
 
 @bot.message_handler(commands=['start'])
 def send_welcome(message):
-    bot.reply_to(message, "Привет! Я на связи. Пишите сообщения в рабочем чате, а затем отправьте /report (можно прямо в группе или здесь в личке).")
+    bot.reply_to(message, "Привет! Я на связи. Пишите сообщения в рабочем чате, а затем отправьте /report.")
 
 @bot.message_handler(commands=['report'])
 def make_report(message):
     user_id = message.from_user.id
-    # Если вызвали в группе — берем эту группу; если в личке — берем последний активный чат
     if message.chat.type != 'private':
         chat_id = message.chat.id
         chat_title = message.chat.title or "Рабочий чат"
@@ -32,7 +31,7 @@ def make_report(message):
         bot.send_message(user_id, f"В чате «{chat_title}» пока нет новых сообщений для анализа.")
         return
 
-    bot.send_message(user_id, "⏳ Анализирую переписку, подождите 5 секунд...")
+    bot.send_message(user_id, "⏳ Анализирую переписку, подождите пару секунд...")
     dialogue = "\n".join(messages)
     prompt = (
         f"Ты бизнес-ассистент руководителя. Проанализируй переписку из рабочего чата «{chat_title}».\n"
@@ -42,11 +41,20 @@ def make_report(message):
         "3. Выполнение рабочих задач.\n\n"
         f"Переписка:\n{dialogue}"
     )
-    try:
-        response = client.models.generate_content(model='gemini-3.8-flash-lite', contents=prompt)
-        bot.send_message(user_id, f"📊 Отчет по чату «{chat_title}»:\n\n{response.text}")
-    except Exception as e:
-        bot.send_message(user_id, f"❌ Ошибка Google AI: {e}")
+
+    models_to_try = ['gemini-3.8-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro', 'gemini-2.0-flash']
+    last_error = ""
+
+    for model_name in models_to_try:
+        try:
+            response = client.models.generate_content(model=model_name, contents=prompt)
+            bot.send_message(user_id, f"📊 Отчет по чату «{chat_title}»:\n\n{response.text}")
+            return
+        except Exception as e:
+            last_error = str(e)
+            continue
+
+    bot.send_message(user_id, f"❌ Не удалось получить ответ ни от одной модели. Последняя ошибка: {last_error}")
 
 @bot.message_handler(content_types=['text'])
 def save_all_messages(message):
@@ -56,5 +64,7 @@ def save_all_messages(message):
     user_name = message.from_user.first_name or "Сотрудник"
     chat_history.setdefault(chat_id, []).append(f"{user_name}: {message.text}")
 
+print("Бот запущен!")
+bot.polling(none_stop=True, allowed_updates=["message", "edited_message"])
 print("Бот запущен!")
 bot.polling(none_stop=True, allowed_updates=["message", "edited_message"])

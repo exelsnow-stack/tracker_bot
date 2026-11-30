@@ -74,34 +74,18 @@ def send_pretty(chat_id, text):
 
 
 def get_models():
-    priority = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
-    try:
-        listed = [
-            m.name.replace("models/", "")
-            for m in client.models.list()
-            if "gemini" in m.name.lower()
-            and not any(bad in m.name.lower() for bad in ["embedding", "imagen", "veo", "tts", "robotics", "exp"])
-        ]
-        ordered = [m for m in priority if m in listed] + [m for m in listed if m not in priority]
-        return ordered if ordered else priority
-    except Exception:
-        return priority
-
+    return ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-3.8-flash"]
 
 def ask_gemini(contents):
-    models = get_models()
     last_error = ""
-    for attempt in range(3):
-        for model_name in models:
-            try:
-                response = client.models.generate_content(model=model_name, contents=contents)
-                return response.text, None
-            except Exception as e:
-                last_error = str(e)
-                continue
-        time.sleep(2)
+    for model_name in get_models():
+        try:
+            response = client.models.generate_content(model=model_name, contents=contents)
+            return response.text, None
+        except Exception as e:
+            last_error = str(e)
+            continue
     return None, last_error
-
 
 def run_analysis(chat_id, user_id):
     cid = str(chat_id)

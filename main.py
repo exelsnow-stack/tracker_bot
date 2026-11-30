@@ -43,7 +43,7 @@ def make_report(message):
         f"Переписка:\n{dialogue}"
     )
     try:
-        response = client.models.generate_content(model='gemini-3.8-flash', contents=prompt)
+        response = client.models.generate_content(model='gemini-3.8-flash-lite', contents=prompt)
         bot.send_message(user_id, f"📊 Отчет по чату «{chat_title}»:\n\n{response.text}")
     except Exception as e:
         bot.send_message(user_id, f"❌ Ошибка Google AI: {e}")

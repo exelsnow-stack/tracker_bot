@@ -1,3 +1,106 @@
+import os
+import json
+import time
+import telebot
+from telebot import types as tg_types
+from google import genai
+from google.genai import types
+
+TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+HISTORY_FILE = "history.json"
+
+bot = telebot.TeleBot(TELEGRAM_TOKEN)
+client = genai.Client(api_key=GEMINI_API_KEY)
+
+def load_data():
+    if os.path.exists(HISTORY_FILE):
+        try:
+            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {"chats": {}, "titles": {}}
+
+def save_data(data):
+    try:
+        with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+data = load_data()
+
+def get_models():
+    priority = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    try:
+        listed = [
+            m.name.replace("models/", "")
+            for m in client.models.list()
+            if "gemini" in m.name.lower()
+            and not any(bad in m.name.lower() for bad in ["embedding", "imagen", "veo", "tts", "robotics", "exp"])
+        ]
+        # Сначала приоритетные проверенные модели, затем остальные доступные
+        ordered = [m for m in priority if m in listed] + [m for m in listed if m not in priority]
+        return ordered if ordered else priority
+    except Exception:
+        return priority
+
+def run_analysis(chat_id, user_id):
+    cid = str(chat_id)
+    chat_title = data["titles"].get(cid, "Рабочий чат")
+    messages = data["chats"].get(cid, [])
+
+    if not messages:
+        bot.send_message(user_id, f"В чате «{chat_title}» пока нет новых сообщений для анализа.")
+        return
+
+    bot.send_message(user_id, f"⏳ Анализирую переписку из чата «{chat_title}» ({len(messages)} сообщ.), подождите 5–10 секунд...")
+    dialogue = "\n".join(messages[-150:])  # берем последние 150 сообщений для точности
+    prompt = (
+        f"Ты бизнес-ассистент руководителя. Проанализируй переписку из рабочего чата «{chat_title}».\n"
+        "Сделай четкий, структурированный и объективный отчет по пунктам:\n"
+        "1. Атмосфера в команде и поведение сотрудников (кто проявляет инициативу, есть ли напряжение или саботаж).\n"
+        "2. Реакция на задачи и коммуникацию (насколько быстро и конструктивно реагируют).\n"
+        "3. Статус выполнения задач (что сделано, что в работе, где есть риски срыва сроков).\n"
+        "4. Короткие рекомендации руководителю.\n\n"
+        f"Переписка:\n{dialogue}"
+    )
+
+    models = get_models()
+    last_error = ""
+    for attempt in range(3):
+        for model_name in models:
+            try:
+                response = client.models.generate_content(model=model_name, contents=prompt)
+                report_text = f"📊 Отчет по чату «{chat_title}»:\n\n{response.text}"
+                for i in range(0, len(report_text), 4000):
+                    bot.send_message(user_id, report_text[i:i+4000])
+                return
+            except Exception as e:
+                last_error = str(e)
+                continue
+        time.sleep(3)
+
+    bot.send_message(user_id, f"❌ Временная перегрузка серверов Google AI. Попробуйте через минуту. Детали: {last_error[:200]}")
+
+@bot.message_handler(commands=['start'])
+def send_welcome(message):
+    bot.reply_to(
+        message,
+        "Привет! Я бизнес-ассистент руководителя.\n\n"
+        "• Добавьте меня в рабочие чаты (и дайте права администратора), чтобы я фиксировал текст и голосовые сообщения.\n"
+        "• Напишите /report здесь в личке или в группе, чтобы получить аналитику.\n"
+        "• Напишите /clear, чтобы очистить накопленную историю чата после отчета."
+    )
+
+@bot.message_handler(commands=['clear'])
+def clear_history(message):
+    user_id = message.from_user.id
+    if message.chat.type != 'private':
+        cid = str(message.chat.id)
+        data["chats"][cid] = []
+        save_data(data)
 bot.send_message(user_id, f"🧹 История чата «{message.chat.title}» очищена.")
     else:
         data["chats"] = {}

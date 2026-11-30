@@ -11,28 +11,28 @@ chat_history = {}
 
 @bot.message_handler(commands=['start'])
 def send_welcome(message):
-    if message.chat.type == 'private':
-        bot.reply_to(message, "Привет! Я готов. Добавьте меня в рабочие чаты, и я буду присылать аналитику по команде /report.")
-
-@bot.message_handler(func=lambda message: message.chat.type in ['group', 'supergroup'])
-def save_messages(message):
-    if not message.text or message.text.startswith('/'):
-        return
-    chat_id = message.chat.id
-    user_name = message.from_user.first_name or "Сотрудник"
-    if chat_id not in chat_history:
-        chat_history[chat_id] = []
-    chat_history[chat_id].append(f"{user_name}: {message.text}")
+    bot.reply_to(message, "Привет! Я на связи. Пишите сообщения в рабочем чате, а затем отправьте /report (можно прямо в группе или здесь в личке).")
 
 @bot.message_handler(commands=['report'])
 def make_report(message):
-    chat_id = message.chat.id
     user_id = message.from_user.id
-    chat_title = message.chat.title or "Рабочий чат"
+    # Если вызвали в группе — берем эту группу; если в личке — берем последний активный чат
+    if message.chat.type != 'private':
+        chat_id = message.chat.id
+        chat_title = message.chat.title or "Рабочий чат"
+    else:
+        if not chat_history:
+            bot.send_message(user_id, "Пока ни из одного рабочего чата не поступило новых сообщений. Напишите пару фраз в группе после перезапуска бота.")
+            return
+        chat_id = list(chat_history.keys())[-1]
+        chat_title = "Последний активный чат"
+
     messages = chat_history.get(chat_id, [])
     if not messages:
-        bot.send_message(user_id, f"В чате «{chat_title}» пока нет сообщений.")
+        bot.send_message(user_id, f"В чате «{chat_title}» пока нет новых сообщений для анализа.")
         return
+
+    bot.send_message(user_id, "⏳ Анализирую переписку, подождите 5 секунд...")
     dialogue = "\n".join(messages)
     prompt = (
         f"Ты бизнес-ассистент руководителя. Проанализируй переписку из рабочего чата «{chat_title}».\n"
@@ -46,7 +46,15 @@ def make_report(message):
         response = client.models.generate_content(model='gemini-2.5-flash', contents=prompt)
         bot.send_message(user_id, f"📊 Отчет по чату «{chat_title}»:\n\n{response.text}")
     except Exception as e:
-        bot.send_message(user_id, f"Ошибка: {e}")
+        bot.send_message(user_id, f"❌ Ошибка Google AI: {e}")
+
+@bot.message_handler(content_types=['text'])
+def save_all_messages(message):
+    if message.chat.type == 'private' or message.text.startswith('/'):
+        return
+    chat_id = message.chat.id
+    user_name = message.from_user.first_name or "Сотрудник"
+    chat_history.setdefault(chat_id, []).append(f"{user_name}: {message.text}")
 
 print("Бот запущен!")
-bot.polling(none_stop=True)
+bot.polling(none_stop=True, allowed_updates=["message", "edited_message"])

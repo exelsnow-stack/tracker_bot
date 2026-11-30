@@ -66,5 +66,3 @@ def save_all_messages(message):
 
 print("Бот запущен!")
 bot.polling(none_stop=True, allowed_updates=["message", "edited_message"])
-print("Бот запущен!")
-bot.polling(none_stop=True, allowed_updates=["message", "edited_message"])

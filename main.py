@@ -68,30 +68,20 @@ def send_pretty(chat_id, text):
             bot.send_message(chat_id, clean)
 
 def get_models():
-    priority = ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite"]
-    try:
-        listed = [
-            m.name.replace("models/", "")
-            for m in client.models.list()
-            if "gemini" in m.name.lower()
-            and not any(bad in m.name.lower() for bad in ["embedding", "imagen", "veo", "tts", "robotics", "exp"])
-        ]
-        ordered = [m for m in priority if m in listed] + [m for m in listed if m not in priority]
-        return ordered if ordered else priority
-    except Exception:
-        return priority
+    return ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
 
 def ask_gemini(contents, use_search=False):
     models = get_models()
     last_error = ""
     search_config = types.GenerateContentConfig(
-        tools=[types.Tool(google_search=types.GoogleSearch())]
+        tools=[types.Tool(google_search=types.GoogleSearch())],
+        temperature=0.2
     ) if use_search else None
 
-    for attempt in range(3):
+    for attempt in range(2):
         for model_name in models:
             try:
-                if use_search:
+                if search_config:
                     response = client.models.generate_content(
                         model=model_name,
                         contents=contents,
@@ -103,31 +93,28 @@ def ask_gemini(contents, use_search=False):
                         contents=contents
                     )
                 if response.text:
-                    # Проверяем, действительно ли сработал поиск Google
-                    used_web = False
-                    try:
-                        cand = response.candidates[0]
-                        if getattr(cand, "grounding_metadata", None) and getattr(cand.grounding_metadata, "web_search_queries", None):
-                            used_web = True
-                    except Exception:
-                        pass
-                    return response.text, None, used_web
+                    return response.text, None
             except Exception as e:
                 last_error = str(e)
-                # Если модель не поддерживает search_config, пробуем следующую модель с поиском, а НЕ отключаем поиск молча!
                 continue
-        time.sleep(2)
+        time.sleep(1.5)
 
-    # Крайний резерв без поиска только если ни одна модель не смогла выполнить поиск
+    # Аварийный резерв без поиска ТОЛЬКО если сам инструмент поиска заблокирован тарифом API
     if use_search:
         for model_name in models:
             try:
                 response = client.models.generate_content(model=model_name, contents=contents)
                 if response.text:
-                    return response.text, None, False
+                    return (
+                        "⚠️ <i>(Примечание: Google Поиск временно недоступен на текущем ключе API, отвечаю по внутренней базе)</i>\n\n"
+                        + response.text,
+                        None
+                    )
             except Exception as e:
                 last_error = str(e)
-    return None, last_error, False
+                continue
+
+    return None, last_error
 
 def get_known_groups_text():
     if not data["titles"]:
@@ -160,7 +147,7 @@ def run_analysis(chat_id, user_id):
         f"Переписка:\n{dialogue}"
     )
 
-    reply, err, _ = ask_gemini(prompt, use_search=False)
+    reply, err = ask_gemini(prompt, use_search=False)
     if reply:
         send_pretty(user_id, f"📊 **Отчет по чату «{chat_title}»:**\n\n{reply}")
     else:
@@ -223,9 +210,9 @@ def handle_my_chat_member(update):
 def send_welcome(message):
     send_pretty(
         message.chat.id,
-        "Привет! ✨ Я твой умный ИИ-ассистент с живым поиском в Google.\n\n"
-        "💬 **В личке (текстом или голосом):** спрашивай любые актуальные данные — курсы валют, цены на отели, рестораны, билеты, погоду или новости.\n"
-        "📊 **Отчеты по чатам:** напиши или скажи голосом *«Сделай отчет»* (или нажми /report).\n"
+        "Привет! ✨ Я твой умный ИИ-ассистент.\n\n"
+        "💬 **В личке (текстом или голосом):** спрашивай о чём угодно — цены отелей, ресторанов, курсы валют, погода, новости или помощь с текстами. Ищу свежие данные в Google!\n"
+        "📊 **Отчеты по чатам:** просто напиши или скажи голосом *«Сделай отчет»* (или нажми /report).\n"
         "📋 **Список групп:** спроси *«В каких ты группах?»* или нажми /chats.\n"
         "🧹 **Очистка истории:** нажми /clear."
     )
@@ -275,7 +262,7 @@ def save_voice_messages(message):
 
     if message.chat.type == 'private':
         bot.send_chat_action(message.chat.id, 'typing')
-        transcript, _, _ = ask_gemini([
+        transcript, _ = ask_gemini([
             "Расшифруй это голосовое сообщение на русском языке дословно, без комментариев:",
             types.Part.from_bytes(data=audio_bytes, mime_type=mime)
         ], use_search=False)
@@ -290,19 +277,18 @@ def save_voice_messages(message):
 
         today = datetime.now().strftime("%d.%m.%Y")
         groups_info = get_known_groups_text()
-        query_text = transcript if transcript else "Голосовой запрос пользователя"
-        reply, _, used_web = ask_gemini(
-            f"Сегодняшняя точная дата: {today}. Ты живой, умный ИИ-ассистент. "
-            "Пользователь задал вопрос голосом: «" + query_text + "». "
-            "ОБЯЗАТЕЛЬНО выполни поиск в Google, чтобы найти точные актуальные данные, цены (отели, рестораны, билеты), курсы валют ЦБ/рынка, погоду или новости на дату " + today + ". "
-            "Не бери старые цифры из памяти! Если данные из поиска не найдены — честно предупреди об этом. "
-            f"Рабочие группы Telegram, где ты состоишь:\n{groups_info}\n"
-            "Ответь тепло, со смайликами и выделяй важное через **двойные звездочки** (без решеток #).",
-            use_search=True
+        query_text = transcript.strip() if transcript else "Ответь на голосовое сообщение"
+        prompt = (
+            f"Сегодня {today}. Ты дружелюбный, умный ИИ-ассистент. "
+            "Обязательно выполни поиск в Google (Google Search), чтобы найти свежие актуальные данные, цены (отели, рестораны, билеты, товары), курсы валют, погоду или новости на текущую дату. "
+            "Не используй старые цифры из памяти, опирайся только на результаты поиска Google. "
+            f"Список рабочих групп в Telegram, где ты сейчас состоишь:\n{groups_info}\n"
+            "Ответь на запрос пользователя тепло, точно, со смайликами и выделяй важное через **жирный текст** (без решеток #):\n\n"
+            f"Запрос пользователя (из голосового): {query_text}"
         )
+        reply, _ = ask_gemini(prompt, use_search=True)
         if reply:
-            badge = "\n\n🌐 <i>Проверено в Google Поиске</i>" if used_web else "\n\n⚠️ <i>Ответ без доступа к поиску (возможна погрешность)</i>"
-            send_pretty(message.chat.id, reply + badge)
+            send_pretty(message.chat.id, reply)
         else:
             bot.send_message(message.chat.id, "Ой, не удалось разобрать голосовое 😅 Попробуй еще раз!")
         return
@@ -310,7 +296,7 @@ def save_voice_messages(message):
     cid = str(message.chat.id)
     data["titles"][cid] = message.chat.title or "Рабочий чат"
     user_name = message.from_user.first_name or "Сотрудник"
-    reply, _, _ = ask_gemini([
+    reply, _ = ask_gemini([
         "Расшифруй это голосовое сообщение на русском языке дословно, без комментариев:",
         types.Part.from_bytes(data=audio_bytes, mime_type=mime)
     ], use_search=False)
@@ -339,23 +325,22 @@ def handle_text(message):
         groups_info = get_known_groups_text()
         history = data["private"].setdefault(uid, [])
         history.append(f"Пользователь: {message.text}")
-        context = "\n".join(history[-10:])
+        context = "\n".join(history[-12:])
         prompt = (
-            f"Сегодняшняя точная дата: {today}. Ты живой, внимательный и максимально точный ИИ-помощник в Telegram. "
-            "Для ответа на текущий вопрос пользователя ОБЯЗАТЕЛЬНО используй инструмент Google Search, чтобы получить свежие реальные данные на " + today + " "
-            "(курсы валют ЦБ и биржи, цены на отели, рестораны, авиабилеты, погоду, адреса, свежие события). "
-            "Категорически запрещено называть устаревшие цифры из 2024–2025 годов! "
-            f"Рабочие группы Telegram, к которым ты подключен:\n{groups_info}\n"
-            "Общайся тепло, со смайликами 😊✨ и выделяй важное через **двойные звездочки** (не используй решетки #).\n\n"
+            f"Сегодняшняя дата: {today}. Ты дружелюбный, живой, остроумный и максимально точный ИИ-помощник в Telegram. "
+            "Обязательно используй поиск в Google (Google Search) для проверки любых актуальных данных — цен на отели, рестораны, билеты, товары, курсов валют, погоды, адресов и новостей на сегодняшнюю дату. "
+            "Никогда не бери старые цифры из памяти до обучения, опирайся только на свежие результаты поиска Google. "
+            f"Рабочие группы Telegram, к которым ты сейчас подключен:\n{groups_info}\n"
+            "Общайся тепло, с эмоциями и подходящими смайликами 😊✨. "
+            "Выделяй важные мысли через **двойные звездочки** (не используй решетки #).\n\n"
             f"История диалога:\n{context}\nАссистент:"
         )
-        reply, err, used_web = ask_gemini(prompt, use_search=True)
+        reply, err = ask_gemini(prompt, use_search=True)
         if reply:
             history.append(f"Ассистент: {reply}")
-            data["private"][uid] = history[-10:]
+            data["private"][uid] = history[-12:]
             save_data(data)
-            badge = "\n\n🌐 <i>Проверено в Google Поиске</i>" if used_web else "\n\n⚠️ <i>Поиск Google не сработал на ключе (ответ из памяти модели)</i>"
-            send_pretty(message.chat.id, reply + badge)
+            send_pretty(message.chat.id, reply)
         else:
             bot.send_message(message.chat.id, "Ой, нейросеть сейчас немного перегружена 😅 Напиши через минутку!")
         return

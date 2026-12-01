@@ -48,14 +48,18 @@ def save_data(data):
 data = load_data()
 
 
-def clean_and_format_html(text):
-    # Удаляем технические ссылки-источники вида [1], [2, 3], если поиск их подставляет
-    text = re.sub(r'\s*\[\d+(?:,\s*\d+)*\]', '', text)
+def clean_citations(text):
+    text = re.sub(r'\s*\[[\d,\s]+\]', '', text)
+    return text.strip()
+
+
+def format_html(text):
+    text = clean_citations(text)
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     text = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', text)
     text = re.sub(r'(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)', r'<i>\1</i>', text)
     text = re.sub(r'^#+\s*(.+)$', r'<b>\1</b>', text, flags=re.MULTILINE)
-    return text.strip()
+    return text
 
 
 def split_smart(text, limit=3800):
@@ -72,66 +76,68 @@ def split_smart(text, limit=3800):
 
 
 def send_pretty(chat_id, text):
-    formatted = clean_and_format_html(text)
+    formatted = format_html(text)
     for chunk in split_smart(formatted, 3800):
         try:
             bot.send_message(chat_id, chunk, parse_mode="HTML")
         except Exception:
-            clean = re.sub(r'</?(?:b|i)>', '', chunk)
+            clean = chunk.replace("<b>", "").replace("</b>", "").replace("<i>", "").replace("</i>", "")
             bot.send_message(chat_id, clean)
 
 
-def ask_gemini(contents, use_search=False, system_instruction=None):
-    models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+def get_active_models():
+    priority = [
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3-flash-preview"
+    ]
+    try:
+        listed = [
+            m.name.replace("models/", "")
+            for m in client.models.list()
+            if "gemini" in m.name.lower()
+            and not any(bad in m.name.lower() for bad in ["embedding", "imagen", "veo", "tts", "robotics", "2.0", "2.5"])
+        ]
+        ordered = [m for m in priority if m in listed] + [m for m in listed if m not in priority]
+        return ordered[:4] if ordered else priority[:3]
+    except Exception:
+        return priority[:3]
+
+
+def ask_gemini(contents, use_search=False):
+    models = get_active_models()
     last_error = ""
 
-    config_kwargs = {"temperature": 0.2 if use_search else 0.6}
-    if system_instruction:
-        config_kwargs["system_instruction"] = system_instruction
     if use_search:
-        config_kwargs["tools"] = [types.Tool(google_search=types.GoogleSearch())]
+        cfg = types.GenerateContentConfig(
+            tools=[types.Tool(google_search=types.GoogleSearch())],
+            temperature=0.2
+        )
+    else:
+        cfg = types.GenerateContentConfig(temperature=0.4)
 
-    cfg = types.GenerateContentConfig(**config_kwargs)
-
-    for attempt in range(2):
-        for model_name in models:
-            try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=contents,
-                    config=cfg
-                )
-                if response and response.text:
-                    return response.text.strip(), None
-            except Exception as e:
-                last_error = str(e)
-                continue
-        if attempt == 0:
-            time.sleep(1.5)
+    for model_name in models:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=contents,
+                config=cfg
+            )
+            if response and response.text:
+                return response.text, None
+        except Exception as e:
+            last_error = str(e)
+            continue
 
     return None, last_error
 
 
 def get_known_groups_text():
     if not data["titles"]:
-        return "пока нет сохранённых рабочих групп (напишите 1 сообщение в группу с ботом, чтобы он её запомнил)"
+        return "пока нет сохраненных рабочих групп (отправьте 1 сообщение в группу с ботом, чтобы он её запомнил)"
     return ", ".join([f"«{title}»" for title in data["titles"].values()])
-
-
-def build_personal_system_prompt():
-    now_str = get_moscow_now()
-    groups_str = get_known_groups_text()
-    return (
-        f"Ты живой, дружелюбный и максимально точный ИИ-помощник в Telegram. Текущие дата и время: {now_str}.\n"
-        "ПРАВИЛА ТОЧНОСТИ И ПОИСКА:\n"
-        "1. Для ЛЮБЫХ вопросов о реальном мире (курсы валют ЦБ и банков, цены на отели, рестораны, билеты, товары, "
-        "адреса, графики работы, погода, новости, события, законы) ОБЯЗАТЕЛЬНО используй инструмент Google Search.\n"
-        "2. Строго опирайся ТОЛЬКО на свежие данные, найденные в поиске Google на текущую дату. "
-        "Категорически запрещено выдумывать цифры или брать старые значения из памяти!\n"
-        "3. Если в поиске Google нет точных данных по запросу — честно скажи об этом, не фантазируй.\n"
-        f"4. Подключённые рабочие группы пользователя: {groups_str}.\n"
-        "5. Оформляй ответ тепло, со смайликами, выделяй важное через **двойные звездочки** (не используй решётки #)."
-    )
 
 
 def run_analysis(chat_id, user_id):
@@ -146,9 +152,10 @@ def run_analysis(chat_id, user_id):
     bot.send_message(user_id, f"⏳ Анализирую переписку из чата «{chat_title}» ({len(messages)} сообщ.), секундочку...")
     dialogue = "\n".join(messages[-150:])
     prompt = (
-        f"Проанализируй переписку из рабочего чата «{chat_title}» (текущее время: {get_moscow_now()}).\n"
-        "Оформляй текст красиво: используй уместные смайлики и выделяй заголовки и ключевые имена через **двойные звездочки** (без решёток #).\n"
-        "Сделай структурированный отчёт по пунктам:\n"
+        f"Сегодня {get_moscow_now()}. Ты живой, внимательный бизнес-ассистент руководителя. "
+        f"Проанализируй переписку из рабочего чата «{chat_title}».\n"
+        "Оформляй текст красиво: используй уместные смайлики и выделяй заголовки и ключевые имена через **двойные звездочки** (не используй решетки #).\n"
+        "Сделай структурированный отчет по пунктам:\n"
         "1. Атмосфера в команде и поведение сотрудников.\n"
         "2. Реакция на задачи и коммуникацию.\n"
         "3. Статус выполнения задач (что готово, что в работе, риски).\n"
@@ -156,15 +163,11 @@ def run_analysis(chat_id, user_id):
         f"Переписка:\n{dialogue}"
     )
 
-    reply, err = ask_gemini(
-        prompt,
-        use_search=False,
-        system_instruction="Ты внимательный, объективный бизнес-ассистент руководителя. Не додумывай факты, которых не было в переписке."
-    )
+    reply, err = ask_gemini(prompt, use_search=False)
     if reply:
         send_pretty(user_id, f"📊 **Отчёт по чату «{chat_title}»:**\n\n{reply}")
     else:
-        bot.send_message(user_id, f"😔 Не удалось получить ответ от Google AI. Ошибка: {err[:180]}")
+        bot.send_message(user_id, f"😔 Не удалось получить ответ от Google AI: {err[:180]}")
 
 
 def trigger_report_flow(user_id, query_text=""):
@@ -238,7 +241,7 @@ def clear_history(message):
     else:
         data["private"][str(user_id)] = []
         save_data(data)
-        bot.send_message(user_id, "🧹 Наш личный диалог очищён, можем начать с чистого листа! ✨")
+        bot.send_message(user_id, "🧹 Наш личный диалог очищен, можем начать с чистого листа! ✨")
 
 
 @bot.message_handler(commands=['report'])
@@ -286,14 +289,18 @@ def save_voice_messages(message):
 
         uid = str(message.from_user.id)
         history = data["private"].setdefault(uid, [])
-        history.append(f"Пользователь: {transcript}")
+        history.append(f"Пользователь: {transcript.strip()}")
         context = "\n".join(history[-10:])
-        prompt = f"История диалога:\n{context}\n\nОтветь на последнее сообщение пользователя, используя поиск Google для проверки всех фактов и цен."
-        reply, err = ask_gemini(
-            prompt,
-            use_search=True,
-            system_instruction=build_personal_system_prompt()
+        prompt = (
+            f"Текущая дата и время: {get_moscow_now()}.\n"
+            "Ты живой, дружелюбный и максимально точный ИИ-помощник в Telegram.\n"
+            "ПРАВИЛО ФАКТОВ: Используй инструмент Google Search для проверки любых актуальных цифр и фактов (курсы валют ЦБ РФ, цены на отели и рестораны, погода, новости). "
+            "Категорически запрещено брать цифры из старой памяти!\n"
+            f"Известные тебе рабочие группы пользователя: {get_known_groups_text()}.\n"
+            "Отвечай тепло, со смайликами, выделяй важное через **двойные звездочки** (без решёток #).\n\n"
+            f"История диалога:\n{context}\nАссистент:"
         )
+        reply, err = ask_gemini(prompt, use_search=True)
         if reply:
             history.append(f"Ассистент: {reply}")
             data["private"][uid] = history[-10:]
@@ -311,7 +318,7 @@ def save_voice_messages(message):
         types.Part.from_bytes(data=audio_bytes, mime_type=mime)
     ], use_search=False)
     if reply:
-        data["chats"].setdefault(cid, []).append(f"{user_name} (голосовое): {reply}")
+        data["chats"].setdefault(cid, []).append(f"{user_name} (голосовое): {reply.strip()}")
     else:
         data["chats"].setdefault(cid, []).append(f"{user_name}: [отправил голосовое сообщение]")
     save_data(data)
@@ -332,12 +339,16 @@ def handle_text(message):
         history = data["private"].setdefault(uid, [])
         history.append(f"Пользователь: {message.text}")
         context = "\n".join(history[-10:])
-        prompt = f"История диалога:\n{context}\n\nОтветь на последнее сообщение пользователя, используя поиск Google для проверки всех фактов и цен."
-        reply, err = ask_gemini(
-            prompt,
-            use_search=True,
-            system_instruction=build_personal_system_prompt()
+        prompt = (
+            f"Текущая дата и время: {get_moscow_now()}.\n"
+            "Ты живой, дружелюбный и максимально точный ИИ-помощник в Telegram.\n"
+            "ПРАВИЛО ФАКТОВ: Используй инструмент Google Search для проверки любых актуальных цифр и фактов (курсы валют ЦБ РФ, цены на отели и рестораны, погода, новости). "
+            "Категорически запрещено брать цифры из старой памяти!\n"
+            f"Известные тебе рабочие группы пользователя: {get_known_groups_text()}.\n"
+            "Отвечай тепло, со смайликами, выделяй важное через **двойные звездочки** (без решёток #).\n\n"
+            f"История диалога:\n{context}\nАссистент:"
         )
+        reply, err = ask_gemini(prompt, use_search=True)
         if reply:
             history.append(f"Ассистент: {reply}")
             data["private"][uid] = history[-10:]

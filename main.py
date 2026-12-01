@@ -68,7 +68,7 @@ def send_pretty(chat_id, text):
             bot.send_message(chat_id, clean)
 
 def get_models():
-    priority = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    priority = ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite"]
     try:
         listed = [
             m.name.replace("models/", "")
@@ -117,6 +117,15 @@ def ask_gemini(contents, use_search=False):
         time.sleep(2)
     return None, last_error
 
+def get_known_groups_text():
+    if not data["titles"]:
+        return "Пока ни одна рабочая группа не зафиксирована."
+    lines = []
+    for cid, title in data["titles"].items():
+        count = len(data["chats"].get(cid, []))
+        lines.append(f"• {title} (сообщений в памяти: {count})")
+    return "\n".join(lines)
+
 def run_analysis(chat_id, user_id):
     cid = str(chat_id)
     chat_title = data["titles"].get(cid, "Рабочий чат")
@@ -146,47 +155,72 @@ def run_analysis(chat_id, user_id):
         bot.send_message(user_id, f"😔 Серверы Google AI сейчас перегружены. Попробуйте через минуту. ({err[:150]})")
 
 def trigger_report_selection(user_id, spoken_hint=""):
-    active_chats = [cid for cid, msgs in data["chats"].items() if msgs]
-    if not active_chats:
-        bot.send_message(user_id, "Пока ни из одного рабочего чата не поступило новых сообщений 📭")
+    all_cids = list(data["titles"].keys())
+    if not all_cids:
+        bot.send_message(user_id, "Я пока не добавлен ни в один рабочий чат (или там еще не было активности после перезапуска) 📭")
         return
 
-    if len(active_chats) == 1:
-        run_analysis(active_chats[0], user_id)
+    if len(all_cids) == 1:
+        run_analysis(all_cids[0], user_id)
         return
 
-    # Если голосом назвали конкретный чат — ищем совпадение
     if spoken_hint:
         hint_lower = spoken_hint.lower()
-        for cid in active_chats:
+        for cid in all_cids:
             title = data["titles"].get(cid, "").lower()
             if title and any(word in hint_lower for word in title.split() if len(word) > 3):
                 run_analysis(cid, user_id)
                 return
 
     markup = tg_types.InlineKeyboardMarkup()
-    for cid in active_chats:
+    for cid in all_cids:
         title = data["titles"].get(cid, f"Чат {cid}")
-        markup.add(tg_types.InlineKeyboardButton(text=f"📊 {title}", callback_data=f"rep_{cid}"))
+        count = len(data["chats"].get(cid, []))
+        markup.add(tg_types.InlineKeyboardButton(text=f"📊 {title} ({count} сообщ.)", callback_data=f"rep_{cid}"))
     bot.send_message(user_id, "Выберите рабочий чат для отчета:", reply_markup=markup)
 
 def is_report_request(text):
     t = text.lower()
-    keywords = ["отчет", "отчёт", "репорт", "report", "сводк", "анализ чата", "проанализируй чат", "что в чате", "что там в рабочем"]
+    keywords = [
+        "отчет", "отчёт", "репорт", "report", "сводк", "анализ чата",
+        "проанализируй чат", "что в чате", "что там в рабочем", "разбор чата", "посмотри чат"
+    ]
     return any(k in t for k in keywords)
+
+def is_groups_list_request(text):
+    t = text.lower()
+    keywords = ["каким группам", "каких группах", "список групп", "список чатов", "какие чаты", "какие группы", "где ты добавлен"]
+    return any(k in t for k in keywords)
+
+@bot.my_chat_member_handler()
+def handle_my_chat_member(update):
+    chat = update.chat
+    if chat.type in ['group', 'supergroup']:
+        cid = str(chat.id)
+        status = update.new_chat_member.status
+        if status in ['member', 'administrator']:
+            data["titles"][cid] = chat.title or "Рабочий чат"
+            data["chats"].setdefault(cid, [])
+            save_data(data)
+        elif status in ['left', 'kicked']:
+            data["titles"].pop(cid, None)
+            data["chats"].pop(cid, None)
+            save_data(data)
 
 @bot.message_handler(commands=['start'])
 def send_welcome(message):
     send_pretty(
         message.chat.id,
         "Привет! ✨ Я твой умный ИИ-ассистент.\n\n"
-        "💬 **В личке:** пиши любые вопросы или отправляй голосовые — отвечу с актуальными данными, помогу с текстами и задачами!\n"
-        "🎙 **Голосовой отчет:** просто скажи в личке *«Сделай отчет»* или нажми /report.\n"
-        "👥 **В рабочих чатах:** добавь меня с правами администратора, и я буду тихо фиксировать текст и голосовые.\n\n"
-        "📌 **Команды:**\n"
-        "• /report — получить красивый отчет по рабочему чату\n"
-        "• /clear — очистить историю сообщений"
+        "💬 **В личке (текстом или голосом):** спрашивай о чём угодно — цены отелей, ресторанов, курсы валют, погода, новости или помощь с текстами. Ищу актуальные данные в Google!\n"
+        "📊 **Отчеты по чатам:** просто напиши или скажи голосом *«Сделай отчет»* (или нажми /report).\n"
+        "📋 **Список групп:** спроси *«В каких ты группах?»* или нажми /chats.\n"
+        "🧹 **Очистка истории:** нажми /clear."
     )
+
+@bot.message_handler(commands=['chats'])
+def list_chats_cmd(message):
+    send_pretty(message.chat.id, f"📋 **Подключенные рабочие группы:**\n\n{get_known_groups_text()}")
 
 @bot.message_handler(commands=['clear'])
 def clear_history(message):
@@ -227,7 +261,6 @@ def save_voice_messages(message):
     except Exception:
         return
 
-    # 1. Голосовое в личке: проверяем, не запрос ли это на отчет
     if message.chat.type == 'private':
         bot.send_chat_action(message.chat.id, 'typing')
         transcript, _ = ask_gemini([
@@ -235,13 +268,21 @@ def save_voice_messages(message):
             types.Part.from_bytes(data=audio_bytes, mime_type=mime)
         ], use_search=False)
 
-        if transcript and is_report_request(transcript):
-            trigger_report_selection(message.from_user.id, spoken_hint=transcript)
-            return
+        if transcript:
+            if is_report_request(transcript):
+                trigger_report_selection(message.from_user.id, spoken_hint=transcript)
+                return
+            if is_groups_list_request(transcript):
+                send_pretty(message.chat.id, f"📋 **Я сейчас подключен к этим группам:**\n\n{get_known_groups_text()}")
+                return
 
         today = datetime.now().strftime("%d.%m.%Y")
+        groups_info = get_known_groups_text()
         reply, _ = ask_gemini([
-            f"Сегодня {today}. Ты дружелюбный, эмпатичный и умный ИИ-ассистент. Ответь на это голосовое сообщение тепло, точно, со смайликами и по делу. Выделяй важное через **жирный текст**:",
+            f"Сегодня {today}. Ты дружелюбный, умный ИИ-ассистент. "
+            "Для ЛЮБЫХ фактов, цен (отели, рестораны, билеты, товары), курсов валют, погоды, адресов и новостей обязательно используй Google Поиск, чтобы дать точные актуальные цифры и данные на сегодня. "
+            f"Список рабочих групп в Telegram, где ты сейчас состоишь:\n{groups_info}\n"
+            "Ответь на это голосовое сообщение тепло, точно, со смайликами и выделяй важное через **жирный текст** (без решеток #):",
             types.Part.from_bytes(data=audio_bytes, mime_type=mime)
         ], use_search=True)
         if reply:
@@ -250,7 +291,6 @@ def save_voice_messages(message):
             bot.send_message(message.chat.id, "Ой, не удалось разобрать голосовое 😅 Попробуй еще раз!")
         return
 
-    # 2. Голосовое в рабочем чате
     cid = str(message.chat.id)
     data["titles"][cid] = message.chat.title or "Рабочий чат"
     user_name = message.from_user.first_name or "Сотрудник"
@@ -271,14 +311,23 @@ def handle_text(message):
 
     if message.chat.type == 'private':
         uid = str(message.from_user.id)
+        if is_report_request(message.text):
+            trigger_report_selection(message.from_user.id, spoken_hint=message.text)
+            return
+        if is_groups_list_request(message.text):
+            send_pretty(message.chat.id, f"📋 **Я сейчас подключен к этим группам:**\n\n{get_known_groups_text()}")
+            return
+
         bot.send_chat_action(message.chat.id, 'typing')
         today = datetime.now().strftime("%d.%m.%Y")
+        groups_info = get_known_groups_text()
         history = data["private"].setdefault(uid, [])
         history.append(f"Пользователь: {message.text}")
         context = "\n".join(history[-12:])
         prompt = (
-            f"Сегодняшняя дата: {today}. Ты дружелюбный, живой, остроумный и точный ИИ-помощник в Telegram. "
-            "Если вопрос касается погоды, курсов, новостей или актуальных событий — обязательно используй Google Поиск, чтобы дать точный ответ на сегодняшнюю дату. "
+            f"Сегодняшняя дата: {today}. Ты дружелюбный, живой, остроумный и максимально точный ИИ-помощник в Telegram. "
+            "Для ЛЮБОЙ фактической информации — цены на отели, рестораны, авиабилеты, товары, курсы валют, погода, адреса, расписания и свежие новости — ОБЯЗАТЕЛЬНО используй Google Поиск, чтобы привести актуальные реальные данные на сегодня, а не угадывать. "
+            f"Рабочие группы Telegram, к которым ты сейчас подключен:\n{groups_info}\n"
             "Общайся тепло, с эмоциями и подходящими смайликами 😊✨. "
             "Выделяй важные мысли через **двойные звездочки** (не используй решетки #).\n\n"
             f"История диалога:\n{context}\nАссистент:"
@@ -300,4 +349,7 @@ def handle_text(message):
     save_data(data)
 
 print("Бот запущен!")
-bot.polling(none_stop=True, allowed_updates=["message", "edited_message", "callback_query"])
+bot.polling(
+    none_stop=True,
+    allowed_updates=["message", "edited_message", "callback_query", "my_chat_member"]
+)

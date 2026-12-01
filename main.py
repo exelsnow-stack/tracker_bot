@@ -348,7 +348,7 @@ def handle_text(message):
             "Отвечай тепло, со смайликами, выделяй важное через **двойные звездочки** (без решёток #).\n\n"
             f"История диалога:\n{context}\nАссистент:"
         )
-        reply, err = ask_gemini(prompt, use_search=True)
+        reply, err = ask_gemini(prompt, use_search=False)
         if reply:
             history.append(f"Ассистент: {reply}")
             data["private"][uid] = history[-10:]

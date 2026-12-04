@@ -322,7 +322,7 @@ def ask_delivery_method(cid: str, user_id: int):
             callback_data=f"send_tg_{cid}"
         ),
         tg_types.InlineKeyboardButton(
-            text=f"📧 Выгрузка на почту начальнику (новых: {new_mail_count}, влож.: {new_files_count})",
+            text=f"📧 Отправить на почту (новых: {new_mail_count}, влож.: {new_files_count})",
             callback_data=f"send_mail_{cid}"
         )
     )
